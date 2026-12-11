@@ -212,7 +212,7 @@ def generate_and_save_draft(
             ),
             "warnings": checked["warnings"],
             "rewrite_attempted": checked["rewrite_attempted"],
-            "checker": "langgraph_deterministic_v1",
+            "checker": "langgraph_deterministic_and_llm_v1",
             "checked_at": datetime.now(timezone.utc).isoformat(),
         }
 

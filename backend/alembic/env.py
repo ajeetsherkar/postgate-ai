@@ -18,10 +18,8 @@ if config.config_file_name is not None:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
 
-if not ENV_FILE.is_file():
-    raise RuntimeError("Project .env file was not found")
-
-load_dotenv(ENV_FILE, override=True)
+if ENV_FILE.is_file():
+    load_dotenv(ENV_FILE, override=True)
 
 database_url = os.getenv("DATABASE_URL")
 
