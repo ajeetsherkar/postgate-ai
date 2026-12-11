@@ -6,12 +6,28 @@ from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_db
 from app.schemas.generation import GenerateRequest, GenerateResponse
+from app.schemas.auth import DemoLoginResponse
+from app.schemas.approval import ApprovalRequest, ApprovalResponse
+from app.schemas.post import PostVersionResponse, PostEditRequest
 from app.services.generation import (
     BusinessNotFoundError,
     GeminiGenerationError,
     GeminiTimeoutError,
     InvalidGenerationOutputError,
     generate_and_save_draft,
+)
+from app.services.auth import login_as_demo_reviewer
+from app.services.approvals import (
+    FlaggedVersionCannotBeApprovedError,
+    VersionNotFoundError,
+    record_approval_decision,
+)
+
+from app.services.versions import (
+    PostNotFoundError,
+    VersionBusinessMismatchError,
+    create_edited_version,
+    regenerate_post_version,
 )
 
 
@@ -96,4 +112,123 @@ def generate_content(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to save generated content",
+        ) from exc
+
+@app.post(
+    "/api/posts/{post_id}/versions",
+    response_model=PostVersionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def edit_post_version(
+    post_id: str,
+    request: PostEditRequest,
+    db: Session = Depends(get_db),
+):
+    from uuid import UUID
+
+    try:
+        version = create_edited_version(db, UUID(post_id), request)
+        return version
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid post ID",
+        ) from exc
+    except PostNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to create edited version",
+        ) from exc
+
+
+@app.post(
+    "/api/posts/{post_id}/versions/regenerate",
+    response_model=PostVersionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def regenerate_version(
+    post_id: str,
+    request: GenerateRequest,
+    db: Session = Depends(get_db),
+):
+    from uuid import UUID
+
+    try:
+        version = regenerate_post_version(db, UUID(post_id), request)
+        return version
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid post ID",
+        ) from exc
+    except PostNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except VersionBusinessMismatchError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+        ) from exc
+    except (GeminiGenerationError, InvalidGenerationOutputError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to regenerate post version",
+        ) from exc
+
+
+@app.post(
+    "/api/approvals",
+    response_model=ApprovalResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_approval_decision(
+    request: ApprovalRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        return record_approval_decision(db, request)
+    except VersionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except FlaggedVersionCannotBeApprovedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to record approval decision",
+        ) from exc
+
+@app.post(
+    "/api/auth/demo",
+    response_model=DemoLoginResponse,
+)
+def demo_login(db: Session = Depends(get_db)):
+    try:
+        return login_as_demo_reviewer(db)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to start demo session",
         ) from exc

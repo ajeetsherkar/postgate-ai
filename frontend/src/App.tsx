@@ -6,11 +6,21 @@ type HealthResponse = {
   version: string;
 };
 
+type DemoUser = {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+};
+
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [error, setError] = useState("");
+  const [demoUser, setDemoUser] = useState<DemoUser | null>(null);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -32,6 +42,29 @@ function App() {
     };
   }, []);
 
+  async function handleDemoLogin() {
+    setLoginLoading(true);
+    setLoginError("");
+
+    try {
+      const response = await fetch(`${API_URL}/api/auth/demo`, {
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.detail || `Login failed: HTTP ${response.status}`);
+      }
+
+      const user = (await response.json()) as DemoUser;
+      setDemoUser(user);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Demo login failed");
+    } finally {
+      setLoginLoading(false);
+    }
+  }
+
   return (
     <main className="min-h-screen px-6 py-10 md:px-12">
       <div className="mx-auto max-w-6xl">
@@ -47,10 +80,10 @@ function App() {
 
         <section className="mt-12 rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <p className="text-sm font-semibold uppercase tracking-wider text-slate-500">
-            Infrastructure check
+            Approval-first workspace
           </p>
           <h2 className="mt-3 text-3xl font-bold tracking-tight">
-            Your approval-first publishing workspace starts here.
+            Your social content, reviewed before publishing.
           </h2>
           <p className="mt-3 max-w-2xl leading-7 text-slate-600">
             Create AI-assisted content, review every version, and publish only after approval.
@@ -69,7 +102,35 @@ function App() {
               </p>
             )}
             {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-            <p className="mt-2 text-xs text-slate-400">Endpoint: {API_URL}/api/health</p>
+          </div>
+
+          <div className="mt-8 border-t border-slate-200 pt-8">
+            <h3 className="text-lg font-semibold">Demo access</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Continue using the PostGate demo reviewer account.
+            </p>
+
+            {!demoUser ? (
+              <button
+                onClick={handleDemoLogin}
+                disabled={loginLoading}
+                className="mt-5 rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {loginLoading ? "Signing in…" : "Continue as Demo Reviewer"}
+              </button>
+            ) : (
+              <div className="mt-5 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+                <p className="font-semibold text-emerald-800">Demo login successful</p>
+                <p className="mt-2 text-sm text-slate-700">{demoUser.full_name}</p>
+                <p className="text-sm text-slate-600">{demoUser.email}</p>
+                <p className="mt-1 text-xs text-slate-500">User ID: {demoUser.id}</p>
+              </div>
+            )}
+
+            {loginError && <p className="mt-3 text-sm text-red-600">{loginError}</p>}
+            <p className="mt-4 text-xs text-slate-500">
+              Demo access only. This flow does not provide production authentication.
+            </p>
           </div>
         </section>
       </div>
