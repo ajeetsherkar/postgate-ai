@@ -156,6 +156,66 @@ class PublishJobExecutionError(Exception):
     pass
 
 
+class PublishJobNotRetryableError(Exception):
+    pass
+
+
+def retry_publish_job(db: Session, job_id: UUID):
+    from datetime import datetime, timezone
+
+    from app.models.entities import PublishJob
+
+    try:
+        job = db.scalar(
+            select(PublishJob)
+            .where(PublishJob.id == job_id)
+            .with_for_update()
+        )
+
+        if job is None:
+            raise PublishJobNotFoundError("Publishing job was not found")
+
+        if job.status != JobStatus.FAILED:
+            raise PublishJobNotRetryableError(
+                f"Only failed jobs can be manually retried; current status: {job.status.value}"
+            )
+
+        version = db.scalar(
+            select(PostVersion).where(PostVersion.id == job.post_version_id)
+        )
+
+        if version is None:
+            raise PublishVersionNotFoundError(
+                "Post version for this job was not found"
+            )
+
+        ensure_version_is_approved(db, version.id)
+
+        post = db.scalar(
+            select(Post)
+            .where(Post.id == version.post_id)
+            .with_for_update()
+        )
+
+        if post is None:
+            raise PublishVersionNotFoundError("Parent post was not found")
+
+        job.status = JobStatus.PENDING
+        job.retry_cycle_attempts = 0
+        job.next_run_at = datetime.now(timezone.utc)
+        job.dispatched_at = None
+        job.last_error = None
+        post.status = PostStatus.PUBLISHING
+
+        db.commit()
+        db.refresh(job)
+        return job
+
+    except Exception:
+        db.rollback()
+        raise
+
+
 def process_publish_job(db: Session, job_id: UUID):
     from datetime import datetime, timezone
 
@@ -202,10 +262,20 @@ def process_publish_job(db: Session, job_id: UUID):
                 "Parent post for this job was not found"
             )
 
-        ensure_version_is_approved(db, version.id)
+        try:
+            ensure_version_is_approved(db, version.id)
+        except VersionNotApprovedError as exc:
+            job.status = JobStatus.CANCELLED
+            job.next_run_at = None
+            job.dispatched_at = None
+            job.last_error = str(exc)
+            db.commit()
+            return job
 
         job.attempts += 1
+        job.retry_cycle_attempts += 1
         job.status = JobStatus.PROCESSING
+        job.dispatched_at = None
         job.last_error = None
         post.status = PostStatus.PUBLISHING
 
@@ -284,7 +354,7 @@ def process_publish_job(db: Session, job_id: UUID):
             2: 15,
         }
 
-        retry_delay = retry_delays.get(job.attempts)
+        retry_delay = retry_delays.get(job.retry_cycle_attempts)
 
         if retry_delay is not None:
             job.status = JobStatus.PENDING

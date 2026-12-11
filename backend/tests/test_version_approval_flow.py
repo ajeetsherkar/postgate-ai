@@ -34,11 +34,15 @@ class EditSession:
     def __init__(self, post, current_max):
         self.results = [post, current_max]
         self.added = []
+        self.executed = []
         self.committed = False
         self.rolled_back = False
 
     def scalar(self, statement):
         return self.results.pop(0)
+
+    def execute(self, statement):
+        self.executed.append(statement)
 
     def scalars(self, statement):
         class Result:
@@ -138,5 +142,14 @@ def test_edit_after_approval_creates_unapproved_new_version(monkeypatch):
     assert new_version.post_id == post.id
     assert original_approval.post_version_id == original_version.id
     assert post.status == PostStatus.DRAFT
+    assert len(edit_session.executed) == 1
+    cancellation_statement = edit_session.executed[0]
+    cancellation_sql = str(cancellation_statement).lower()
+    cancellation_params = cancellation_statement.compile().params
+    assert "publish_jobs" in cancellation_sql
+    assert any(
+        "cancelled" in str(value).lower()
+        for value in cancellation_params.values()
+    )
     assert edit_session.committed is True
     assert edit_session.rolled_back is False

@@ -13,6 +13,7 @@ class FakeSession:
     def __init__(self, version=None, post=None, latest_version_number=1):
         self.results = [version, post, latest_version_number]
         self.added = []
+        self.executed = []
         self.committed = False
         self.rolled_back = False
 
@@ -22,6 +23,9 @@ class FakeSession:
 
     def add(self, value):
         self.added.append(value)
+
+    def execute(self, statement):
+        self.executed.append(statement)
 
     def commit(self):
         self.committed = True
@@ -89,6 +93,7 @@ def test_approved_decision_records_exact_version_and_reviewer(monkeypatch):
     assert result.comment == "Reviewed by demo reviewer"
     assert post.status == PostStatus.APPROVED
     assert session.added == [result]
+    assert session.executed == []
     assert session.committed is True
     assert session.rolled_back is False
 
@@ -126,6 +131,15 @@ def test_flagged_version_can_be_rejected(monkeypatch):
     assert post.status == PostStatus.REJECTED
     assert session.committed is True
     assert session.rolled_back is False
+    assert len(session.executed) == 1
+    cancellation_statement = session.executed[0]
+    cancellation_sql = str(cancellation_statement).lower()
+    cancellation_params = cancellation_statement.compile().params
+    assert "publish_jobs" in cancellation_sql
+    assert any(
+        "cancelled" in str(value).lower()
+        for value in cancellation_params.values()
+    )
 
 
 def test_older_version_decision_does_not_change_current_post_status(monkeypatch):

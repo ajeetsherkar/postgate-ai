@@ -2,7 +2,7 @@ import os
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
@@ -12,6 +12,8 @@ from app.models.entities import (
     Post,
     PostStatus,
     PostVersion,
+    JobStatus,
+    PublishJob,
 )
 from app.schemas.generation import GenerateRequest
 from app.schemas.post import PostEditRequest
@@ -101,6 +103,25 @@ def _save_new_version(
     )
 
     db.add(version)
+
+    # A new version invalidates pending publishing jobs for older versions.
+    previous_version_ids = select(PostVersion.id).where(
+        PostVersion.post_id == post.id,
+        PostVersion.version_number <= current_max,
+    )
+    db.execute(
+        update(PublishJob)
+        .where(
+            PublishJob.post_version_id.in_(previous_version_ids),
+            PublishJob.status == JobStatus.PENDING,
+        )
+        .values(
+            status=JobStatus.CANCELLED,
+            next_run_at=None,
+            dispatched_at=None,
+            last_error="Cancelled because a newer post version was created",
+        )
+    )
 
     # A changed version must not inherit the previous post-level approval state.
     post.status = PostStatus.DRAFT

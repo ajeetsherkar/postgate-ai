@@ -1,14 +1,16 @@
 import os
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
     Approval,
     ApprovalStatus,
+    JobStatus,
     Post,
+    PublishJob,
     PostStatus,
     PostVersion,
     User,
@@ -89,6 +91,21 @@ def record_approval_decision(
             comment=request.comment,
         )
         db.add(approval)
+
+        if request.status == ApprovalStatus.REJECTED:
+            db.execute(
+                update(PublishJob)
+                .where(
+                    PublishJob.post_version_id == version.id,
+                    PublishJob.status == JobStatus.PENDING,
+                )
+                .values(
+                    status=JobStatus.CANCELLED,
+                    next_run_at=None,
+                    dispatched_at=None,
+                    last_error="Cancelled because the post version was rejected",
+                )
+            )
 
         latest_version_number = db.scalar(
             select(func.max(PostVersion.version_number))

@@ -1,4 +1,5 @@
 import os
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,7 +22,9 @@ from app.services.auth import login_as_demo_reviewer
 from app.services.publishing import (
     create_immediate_publish_jobs,
     create_scheduled_publish_jobs,
-    process_publish_job,
+    retry_publish_job,
+    PublishJobNotFoundError,
+    PublishJobNotRetryableError,
     InvalidScheduleTimeError,
     PublishQueueError,
     PublishVersionNotFoundError,
@@ -135,7 +138,6 @@ def edit_post_version(
     request: PostEditRequest,
     db: Session = Depends(get_db),
 ):
-    from uuid import UUID
 
     try:
         version = create_edited_version(db, UUID(post_id), request)
@@ -167,7 +169,6 @@ def regenerate_version(
     request: GenerateRequest,
     db: Session = Depends(get_db),
 ):
-    from uuid import UUID
 
     try:
         version = regenerate_post_version(db, UUID(post_id), request)
@@ -248,7 +249,7 @@ def demo_login(db: Session = Depends(get_db)):
 @app.post(
     "/api/publish",
     response_model=list[PublishJobResponse],
-    status_code=status.HTTP_200_OK,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 def publish_now(
     request: PublishRequest,
@@ -256,13 +257,7 @@ def publish_now(
 ):
     try:
         jobs = create_immediate_publish_jobs(db, request)
-
-        processed_jobs = [
-            process_publish_job(db, job.id)
-            for job in jobs
-        ]
-
-        return processed_jobs
+        return jobs
     except PublishVersionNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -282,6 +277,39 @@ def publish_now(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to create publishing jobs",
+        ) from exc
+
+
+@app.post(
+    "/api/publish/{job_id}/retry",
+    response_model=PublishJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_publish(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        return retry_publish_job(db, job_id)
+    except PublishJobNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except PublishJobNotRetryableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except VersionNotApprovedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retry publishing job",
         ) from exc
 
 

@@ -13,6 +13,7 @@ class FakeSession:
         self.business = business
         self.scalar_calls = 0
         self.added = []
+        self.executed = []
         self.committed = False
         self.rolled_back = False
         self.flushed = False
@@ -24,6 +25,9 @@ class FakeSession:
         if self.business is not None and self.scalar_calls == 2:
             return self.business
         return self.current_max
+
+    def execute(self, statement):
+        self.executed.append(statement)
 
     def scalars(self, statement):
         class Result:
