@@ -35,3 +35,280 @@ def ensure_version_is_approved(db: Session, post_version_id: UUID) -> PostVersio
         )
 
     return version
+
+
+from datetime import datetime, timezone
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from app.models.entities import (
+    JobStatus,
+    Platform,
+    Post,
+    PostStatus,
+    PublishJob,
+)
+
+
+class InvalidPublishPlatformsError(Exception):
+    pass
+
+
+class PublishQueueError(Exception):
+    pass
+
+
+def create_immediate_publish_jobs(db: Session, request):
+    try:
+        version = db.scalar(
+            select(PostVersion)
+            .where(PostVersion.id == request.post_version_id)
+            .with_for_update()
+        )
+
+        if version is None:
+            raise PublishVersionNotFoundError("Post version was not found")
+
+        ensure_version_is_approved(db, request.post_version_id)
+
+        post = db.scalar(
+            select(Post)
+            .where(Post.id == version.post_id)
+            .with_for_update()
+        )
+
+        if post is None:
+            raise PublishVersionNotFoundError("Parent post was not found")
+
+        requested_platforms = list(dict.fromkeys(request.platforms))
+        if len(requested_platforms) != len(request.platforms):
+            raise InvalidPublishPlatformsError(
+                "Duplicate platforms are not allowed in one request"
+            )
+
+        allowed_platforms = {
+            Platform(value) for value in version.platforms
+        }
+
+        unsupported = set(requested_platforms) - allowed_platforms
+        if unsupported:
+            raise InvalidPublishPlatformsError(
+                "Requested platform is not enabled for this post version"
+            )
+
+        now = datetime.now(timezone.utc)
+
+        for platform in requested_platforms:
+            key = f"postgate:{version.id}:{platform.value}"
+
+            statement = (
+                pg_insert(PublishJob)
+                .values(
+                    post_version_id=version.id,
+                    platform=platform,
+                    status=JobStatus.PENDING,
+                    scheduled_at=None,
+                    next_run_at=now,
+                    attempts=0,
+                    idempotency_key=key,
+                )
+                .on_conflict_do_nothing(
+                    constraint="uq_publish_version_platform"
+                )
+            )
+            db.execute(statement)
+
+        jobs = db.scalars(
+            select(PublishJob)
+            .where(
+                PublishJob.post_version_id == version.id,
+                PublishJob.platform.in_(requested_platforms),
+            )
+            .order_by(PublishJob.platform.asc())
+        ).all()
+
+        if len(jobs) != len(requested_platforms):
+            raise PublishQueueError(
+                "Unable to create or retrieve all publishing jobs"
+            )
+
+        if any(job.status in (JobStatus.PENDING, JobStatus.PROCESSING)
+               for job in jobs):
+            post.status = PostStatus.PUBLISHING
+
+        db.commit()
+
+        for job in jobs:
+            db.refresh(job)
+
+        return jobs
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+
+class PublishJobNotFoundError(Exception):
+    pass
+
+
+class PublishJobExecutionError(Exception):
+    pass
+
+
+def process_publish_job(db: Session, job_id: UUID):
+    from datetime import datetime, timezone
+
+    from app.models.entities import JobAttempt, PublishJob
+    from app.services.publishers import get_publisher
+
+    try:
+        job = db.scalar(
+            select(PublishJob)
+            .where(PublishJob.id == job_id)
+            .with_for_update()
+        )
+
+        if job is None:
+            raise PublishJobNotFoundError("Publishing job was not found")
+
+        if job.status == JobStatus.SUCCEEDED:
+            return job
+
+        if job.status != JobStatus.PENDING:
+            raise PublishJobExecutionError(
+                f"Cannot execute a job with status: {job.status.value}"
+            )
+
+        version = db.scalar(
+            select(PostVersion).where(
+                PostVersion.id == job.post_version_id
+            )
+        )
+
+        if version is None:
+            raise PublishJobExecutionError(
+                "Post version for this job was not found"
+            )
+
+        post = db.scalar(
+            select(Post)
+            .where(Post.id == version.post_id)
+            .with_for_update()
+        )
+
+        if post is None:
+            raise PublishJobExecutionError(
+                "Parent post for this job was not found"
+            )
+
+        ensure_version_is_approved(db, version.id)
+
+        job.attempts += 1
+        job.status = JobStatus.PROCESSING
+        job.last_error = None
+        post.status = PostStatus.PUBLISHING
+
+        attempt = JobAttempt(
+            job_id=job.id,
+            attempt_number=job.attempts,
+            status=JobStatus.PROCESSING,
+            response_metadata={},
+        )
+        db.add(attempt)
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
+    try:
+        publisher = get_publisher(job.platform)
+        result = publisher.publish(version)
+
+        if result.platform != job.platform:
+            raise PublishJobExecutionError(
+                "Publisher returned an unexpected platform"
+            )
+
+        if not result.external_post_id:
+            raise PublishJobExecutionError(
+                "Publisher returned an empty external post ID"
+            )
+
+        job.external_post_id = result.external_post_id
+        job.status = JobStatus.SUCCEEDED
+        job.last_error = None
+
+        attempt.status = JobStatus.SUCCEEDED
+        attempt.finished_at = datetime.now(timezone.utc)
+        attempt.response_metadata = result.metadata
+
+    except Exception as exc:
+        db.rollback()
+
+        job = db.scalar(
+            select(PublishJob)
+            .where(PublishJob.id == job_id)
+            .with_for_update()
+        )
+        if job is None:
+            raise PublishJobNotFoundError(
+                "Publishing job disappeared during execution"
+            ) from exc
+
+        attempt = db.scalar(
+            select(JobAttempt).where(
+                JobAttempt.job_id == job.id,
+                JobAttempt.attempt_number == job.attempts,
+            )
+        )
+        if attempt is None:
+            raise PublishJobExecutionError(
+                "Publishing attempt record was not found"
+            ) from exc
+
+        job.status = JobStatus.FAILED
+        job.last_error = str(exc)
+
+        attempt.status = JobStatus.FAILED
+        attempt.finished_at = datetime.now(timezone.utc)
+        attempt.error_message = str(exc)
+        attempt.response_metadata = {
+            "error_type": type(exc).__name__
+        }
+
+    try:
+        version = db.scalar(
+            select(PostVersion).where(
+                PostVersion.id == job.post_version_id
+            )
+        )
+        post = db.scalar(
+            select(Post)
+            .where(Post.id == version.post_id)
+            .with_for_update()
+        )
+
+        all_jobs = db.scalars(
+            select(PublishJob).where(
+                PublishJob.post_version_id == version.id
+            )
+        ).all()
+
+        statuses = {item.status for item in all_jobs}
+
+        if JobStatus.PENDING in statuses or JobStatus.PROCESSING in statuses:
+            post.status = PostStatus.PUBLISHING
+        elif JobStatus.FAILED in statuses:
+            post.status = PostStatus.FAILED
+        elif statuses and statuses == {JobStatus.SUCCEEDED}:
+            post.status = PostStatus.PUBLISHED
+
+        db.commit()
+        db.refresh(job)
+        return job
+
+    except Exception:
+        db.rollback()
+        raise

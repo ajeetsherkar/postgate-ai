@@ -9,6 +9,7 @@ from app.schemas.generation import GenerateRequest, GenerateResponse
 from app.schemas.auth import DemoLoginResponse
 from app.schemas.approval import ApprovalRequest, ApprovalResponse
 from app.schemas.post import PostVersionResponse, PostEditRequest
+from app.schemas.publishing import PublishRequest, PublishJobResponse
 from app.services.generation import (
     BusinessNotFoundError,
     GeminiGenerationError,
@@ -17,6 +18,13 @@ from app.services.generation import (
     generate_and_save_draft,
 )
 from app.services.auth import login_as_demo_reviewer
+from app.services.publishing import (
+    create_immediate_publish_jobs,
+    process_publish_job,
+    PublishVersionNotFoundError,
+    VersionNotApprovedError,
+    InvalidPublishPlatformsError,
+)
 from app.services.approvals import (
     FlaggedVersionCannotBeApprovedError,
     VersionNotFoundError,
@@ -231,4 +239,44 @@ def demo_login(db: Session = Depends(get_db)):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to start demo session",
+        ) from exc
+
+
+@app.post(
+    "/api/publish",
+    response_model=list[PublishJobResponse],
+    status_code=status.HTTP_200_OK,
+)
+def publish_now(
+    request: PublishRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        jobs = create_immediate_publish_jobs(db, request)
+
+        processed_jobs = [
+            process_publish_job(db, job.id)
+            for job in jobs
+        ]
+
+        return processed_jobs
+    except PublishVersionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except VersionNotApprovedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except InvalidPublishPlatformsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to create publishing jobs",
         ) from exc

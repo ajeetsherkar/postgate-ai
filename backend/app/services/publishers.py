@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import uuid4
@@ -32,6 +33,9 @@ class MockPublisher:
         self.platform = platform
 
     def publish(self, version: PostVersion) -> PublishResult:
+        simulate_failure = os.getenv('POSTGATE_MOCK_PUBLISH_FAILURE', 'false').lower() == 'true'
+        if simulate_failure:
+            raise PublisherError('Simulated publishing failure')
         if not version.caption or not version.caption.strip():
             raise PublisherError("Cannot publish an empty caption")
 

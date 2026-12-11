@@ -61,3 +61,16 @@ def test_unsupported_platform_is_rejected():
 def test_factory_rejects_unsupported_platform():
     with pytest.raises(ValueError):
         get_publisher("unsupported")
+
+
+def test_mock_publisher_can_simulate_failure(monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+    from app.models.entities import Platform
+    from app.services.publishers import MockPublisher, PublisherError
+
+    monkeypatch.setenv("POSTGATE_MOCK_PUBLISH_FAILURE", "true")
+    publisher = MockPublisher(Platform.FACEBOOK)
+
+    with pytest.raises(PublisherError, match="Simulated publishing failure"):
+        publisher.publish(SimpleNamespace(caption="A valid test caption"))
