@@ -12,3 +12,4 @@ langgraph
 
 python-dotenv
 pytest
+rq>=2.1,<3

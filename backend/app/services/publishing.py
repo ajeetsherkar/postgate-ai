@@ -312,3 +312,118 @@ def process_publish_job(db: Session, job_id: UUID):
     except Exception:
         db.rollback()
         raise
+
+
+class InvalidScheduleTimeError(Exception):
+    pass
+
+
+def create_scheduled_publish_jobs(db: Session, request):
+    try:
+        scheduled_at = request.scheduled_at
+
+        if scheduled_at.tzinfo is None or scheduled_at.utcoffset() is None:
+            raise InvalidScheduleTimeError(
+                "Scheduled time must include a timezone"
+            )
+
+        scheduled_at = scheduled_at.astimezone(timezone.utc)
+        now = datetime.now(timezone.utc)
+
+        if scheduled_at <= now:
+            raise InvalidScheduleTimeError(
+                "Scheduled time must be in the future"
+            )
+
+        version = db.scalar(
+            select(PostVersion)
+            .where(PostVersion.id == request.post_version_id)
+            .with_for_update()
+        )
+
+        if version is None:
+            raise PublishVersionNotFoundError("Post version was not found")
+
+        ensure_version_is_approved(db, request.post_version_id)
+
+        post = db.scalar(
+            select(Post)
+            .where(Post.id == version.post_id)
+            .with_for_update()
+        )
+
+        if post is None:
+            raise PublishVersionNotFoundError("Parent post was not found")
+
+        requested_platforms = list(dict.fromkeys(request.platforms))
+        if len(requested_platforms) != len(request.platforms):
+            raise InvalidPublishPlatformsError(
+                "Duplicate platforms are not allowed in one request"
+            )
+
+        allowed_platforms = {
+            Platform(value) for value in version.platforms
+        }
+        unsupported = set(requested_platforms) - allowed_platforms
+
+        if unsupported:
+            raise InvalidPublishPlatformsError(
+                "Requested platform is not enabled for this post version"
+            )
+
+        for platform in requested_platforms:
+            key = f"postgate:{version.id}:{platform.value}"
+
+            statement = (
+                pg_insert(PublishJob)
+                .values(
+                    post_version_id=version.id,
+                    platform=platform,
+                    status=JobStatus.PENDING,
+                    scheduled_at=scheduled_at,
+                    next_run_at=scheduled_at,
+                    attempts=0,
+                    idempotency_key=key,
+                )
+                .on_conflict_do_nothing(
+                    constraint="uq_publish_version_platform"
+                )
+            )
+            db.execute(statement)
+
+        jobs = db.scalars(
+            select(PublishJob)
+            .where(
+                PublishJob.post_version_id == version.id,
+                PublishJob.platform.in_(requested_platforms),
+            )
+            .order_by(PublishJob.platform.asc())
+        ).all()
+
+        if len(jobs) != len(requested_platforms):
+            raise PublishQueueError(
+                "Unable to create or retrieve all scheduled jobs"
+            )
+
+        for job in jobs:
+            if (
+                job.status != JobStatus.PENDING
+                or job.scheduled_at is None
+                or job.scheduled_at != scheduled_at
+            ):
+                raise PublishQueueError(
+                    "A job already exists for this version and platform "
+                    "with a different schedule or status"
+                )
+
+        post.status = PostStatus.SCHEDULED
+        db.commit()
+
+        for job in jobs:
+            db.refresh(job)
+
+        return jobs
+
+    except Exception:
+        db.rollback()
+        raise

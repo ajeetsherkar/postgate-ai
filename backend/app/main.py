@@ -9,7 +9,7 @@ from app.schemas.generation import GenerateRequest, GenerateResponse
 from app.schemas.auth import DemoLoginResponse
 from app.schemas.approval import ApprovalRequest, ApprovalResponse
 from app.schemas.post import PostVersionResponse, PostEditRequest
-from app.schemas.publishing import PublishRequest, PublishJobResponse
+from app.schemas.publishing import PublishRequest, ScheduleRequest, PublishJobResponse
 from app.services.generation import (
     BusinessNotFoundError,
     GeminiGenerationError,
@@ -20,7 +20,10 @@ from app.services.generation import (
 from app.services.auth import login_as_demo_reviewer
 from app.services.publishing import (
     create_immediate_publish_jobs,
+    create_scheduled_publish_jobs,
     process_publish_job,
+    InvalidScheduleTimeError,
+    PublishQueueError,
     PublishVersionNotFoundError,
     VersionNotApprovedError,
     InvalidPublishPlatformsError,
@@ -279,4 +282,47 @@ def publish_now(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to create publishing jobs",
+        ) from exc
+
+
+@app.post(
+    "/api/publish/schedule",
+    response_model=list[PublishJobResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+def schedule_publish(
+    request: ScheduleRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        return create_scheduled_publish_jobs(db, request)
+    except InvalidScheduleTimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except PublishVersionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except VersionNotApprovedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except InvalidPublishPlatformsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except PublishQueueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to schedule publishing jobs",
         ) from exc
