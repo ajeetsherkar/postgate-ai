@@ -139,14 +139,17 @@ def test_publisher_failure_records_failed_attempt(monkeypatch):
 
     returned = publishing.process_publish_job(session, job.id)
 
-    assert returned.status == JobStatus.FAILED
+    assert returned.status == JobStatus.PENDING
     assert returned.attempts == 1
     assert returned.last_error == "Simulated provider failure"
+    assert returned.next_run_at is not None
+    assert attempt.status == JobStatus.FAILED
+    assert 4 <= (returned.next_run_at - attempt.finished_at).total_seconds() <= 5
     assert attempt.status == JobStatus.FAILED
     assert attempt.error_message == "Simulated provider failure"
     assert attempt.finished_at is not None
     assert attempt.response_metadata["error_type"] == "PublisherError"
-    assert post.status == PostStatus.FAILED
+    assert post.status == PostStatus.PUBLISHING
 
 
 def test_revoked_approval_blocks_before_attempt(monkeypatch):
@@ -194,3 +197,102 @@ def test_succeeded_job_is_idempotent(monkeypatch):
     assert returned.attempts == 1
     assert session.added == []
     assert session.commits == 0
+
+
+
+@pytest.mark.parametrize(
+    ("attempt_number", "expected_delay"),
+    [(1, 5), (2, 15)],
+)
+def test_failed_attempt_schedules_correct_retry_delay(
+    monkeypatch,
+    attempt_number,
+    expected_delay,
+):
+    from datetime import datetime, timezone
+
+    job, version, post = make_records()
+    job.attempts = attempt_number - 1
+    attempt = SimpleNamespace(
+        job_id=job.id,
+        attempt_number=attempt_number,
+        status=JobStatus.PROCESSING,
+        finished_at=None,
+        error_message=None,
+        response_metadata={},
+    )
+    session = FakeSession(
+        [job, version, post, job, attempt, version, post],
+        [job],
+    )
+
+    monkeypatch.setattr(
+        publishing,
+        "ensure_version_is_approved",
+        lambda db, version_id: version,
+    )
+
+    def fail_publish(item):
+        raise PublisherError("Retry test failure")
+
+    monkeypatch.setattr(
+        "app.services.publishers.get_publisher",
+        lambda platform: SimpleNamespace(publish=fail_publish),
+    )
+
+    returned = publishing.process_publish_job(session, job.id)
+
+    assert returned.attempts == attempt_number
+    assert returned.status == JobStatus.PENDING
+    assert attempt.status == JobStatus.FAILED
+    assert attempt.finished_at is not None
+    assert returned.next_run_at is not None
+
+    actual_delay = (
+        returned.next_run_at - attempt.finished_at
+    ).total_seconds()
+
+    assert expected_delay - 0.1 <= actual_delay <= expected_delay + 0.1
+    assert post.status == PostStatus.PUBLISHING
+
+
+def test_third_failed_attempt_is_terminal(monkeypatch):
+    job, version, post = make_records()
+    job.attempts = 2
+
+    attempt = SimpleNamespace(
+        job_id=job.id,
+        attempt_number=3,
+        status=JobStatus.PROCESSING,
+        finished_at=None,
+        error_message=None,
+        response_metadata={},
+    )
+
+    session = FakeSession(
+        [job, version, post, job, attempt, version, post],
+        [job],
+    )
+
+    monkeypatch.setattr(
+        publishing,
+        "ensure_version_is_approved",
+        lambda db, version_id: version,
+    )
+
+    def fail_publish(item):
+        raise PublisherError("Final retry failure")
+
+    monkeypatch.setattr(
+        "app.services.publishers.get_publisher",
+        lambda platform: SimpleNamespace(publish=fail_publish),
+    )
+
+    returned = publishing.process_publish_job(session, job.id)
+
+    assert returned.attempts == 3
+    assert returned.status == JobStatus.FAILED
+    assert returned.next_run_at is None
+    assert attempt.status == JobStatus.FAILED
+    assert attempt.finished_at is not None
+    assert post.status == PostStatus.FAILED

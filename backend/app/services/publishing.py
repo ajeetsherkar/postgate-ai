@@ -37,7 +37,7 @@ def ensure_version_is_approved(db: Session, post_version_id: UUID) -> PostVersio
     return version
 
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.entities import (
@@ -239,6 +239,7 @@ def process_publish_job(db: Session, job_id: UUID):
         job.external_post_id = result.external_post_id
         job.status = JobStatus.SUCCEEDED
         job.last_error = None
+        job.next_run_at = None
 
         attempt.status = JobStatus.SUCCEEDED
         attempt.finished_at = datetime.now(timezone.utc)
@@ -268,15 +269,29 @@ def process_publish_job(db: Session, job_id: UUID):
                 "Publishing attempt record was not found"
             ) from exc
 
-        job.status = JobStatus.FAILED
+        now = datetime.now(timezone.utc)
         job.last_error = str(exc)
 
         attempt.status = JobStatus.FAILED
-        attempt.finished_at = datetime.now(timezone.utc)
+        attempt.finished_at = now
         attempt.error_message = str(exc)
         attempt.response_metadata = {
             "error_type": type(exc).__name__
         }
+
+        retry_delays = {
+            1: 5,
+            2: 15,
+        }
+
+        retry_delay = retry_delays.get(job.attempts)
+
+        if retry_delay is not None:
+            job.status = JobStatus.PENDING
+            job.next_run_at = now + timedelta(seconds=retry_delay)
+        else:
+            job.status = JobStatus.FAILED
+            job.next_run_at = None
 
     try:
         version = db.scalar(
