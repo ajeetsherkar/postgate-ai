@@ -34,7 +34,9 @@ services:
     environment:
       APP_NAME: "PostGate AI"
       APP_ENV: development
-      DATABASE_URL: postgresql+psycopg://postgate:postgate_dev@db:5432/postgate
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?GEMINI_API_KEY is required}
+      GEMINI_MODEL: ${GEMINI_MODEL:?GEMINI_MODEL is required}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       REDIS_URL: redis://redis:6379/0
       FRONTEND_ORIGIN: http://localhost:5173
     ports:

@@ -5,3 +5,10 @@ pydantic-settings
 sqlalchemy
 psycopg[binary]
 redis
+alembic
+email-validator
+google-genai
+langgraph
+
+python-dotenv
+pytest
