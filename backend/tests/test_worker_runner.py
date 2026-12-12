@@ -56,7 +56,7 @@ def test_worker_runner_uses_default_worker_name(monkeypatch):
 
     worker_run.run_worker()
 
-    assert worker_factory.call_args.kwargs["name"] == "postgate-publishing-worker"
+    assert worker_factory.call_args.kwargs["name"].startswith("postgate-publishing-worker-")
     worker_instance.work.assert_called_once_with(with_scheduler=False)
 
 

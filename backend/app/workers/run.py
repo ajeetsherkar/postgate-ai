@@ -1,5 +1,6 @@
 import logging
 import os
+from uuid import uuid4
 
 from redis import Redis
 from rq import Worker
@@ -24,7 +25,7 @@ def run_worker() -> None:
     worker = Worker(
         [QUEUE_NAME],
         connection=connection,
-        name=os.getenv("RQ_WORKER_NAME", "postgate-publishing-worker"),
+        name=os.getenv("RQ_WORKER_NAME") or f"postgate-publishing-worker-{uuid4().hex[:12]}",
     )
 
     logging.info("Starting PostGate RQ worker.")
