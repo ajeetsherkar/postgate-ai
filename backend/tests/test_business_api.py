@@ -78,6 +78,9 @@ def test_generation_route_passes_demo_reviewer_owner_id(
     reviewer_id = uuid4()
     business_id = uuid4()
     captured = {}
+    main_module.app.dependency_overrides[
+        main_module.enforce_generate_rate_limit
+    ] = lambda: None
 
     monkeypatch.setattr(
         main_module,

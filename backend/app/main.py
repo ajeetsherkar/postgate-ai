@@ -1,5 +1,8 @@
 import os
 from uuid import UUID
+from redis import Redis
+from redis.exceptions import RedisError
+from fastapi import Request
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -276,6 +279,41 @@ def list_post_publishing_jobs(
         ) from exc
 
 
+
+
+
+def enforce_generate_rate_limit(request: Request):
+    redis_url = os.getenv("REDIS_URL")
+    if not redis_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Generation service temporarily unavailable",
+        )
+
+    client = Redis.from_url(redis_url, socket_connect_timeout=2)
+    try:
+        client.ping()
+        ip = request.client.host if request.client else "unknown"
+        key = f"postgate:rate-limit:generate:{ip}"
+        count = client.incr(key)
+        if count == 1:
+            client.expire(key, 60)
+        if count > 10:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Generation rate limit exceeded. Try again in one minute.",
+            )
+    except HTTPException:
+        raise
+    except RedisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Generation service temporarily unavailable",
+        ) from exc
+    finally:
+        client.close()
+
+
 @app.post(
     "/api/generate",
     response_model=GenerateResponse,
@@ -284,6 +322,7 @@ def list_post_publishing_jobs(
 def generate_content(
     request: GenerateRequest,
     db: Session = Depends(get_db),
+    _: None = Depends(enforce_generate_rate_limit),
 ):
     try:
         reviewer = login_as_demo_reviewer(db)
