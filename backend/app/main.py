@@ -3,14 +3,17 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_db
+from app.models.entities import Approval, Business, JobAttempt, Post, PostVersion, PublishJob
 from app.schemas.generation import GenerateRequest, GenerateResponse
 from app.schemas.auth import DemoLoginResponse
+from app.schemas.business import BusinessResponse
 from app.schemas.approval import ApprovalRequest, ApprovalResponse
-from app.schemas.post import PostVersionResponse, PostEditRequest
-from app.schemas.publishing import PublishRequest, ScheduleRequest, PublishJobResponse
+from app.schemas.post import PostResponse, PostVersionResponse, PostEditRequest
+from app.schemas.publishing import PublishRequest, ScheduleRequest, PublishJobResponse, PublishJobHistoryResponse
 from app.services.generation import (
     BusinessNotFoundError,
     GeminiGenerationError,
@@ -84,6 +87,195 @@ def root():
     return {"message": "Welcome to PostGate AI API"}
 
 
+@app.get(
+    "/api/businesses",
+    response_model=list[BusinessResponse],
+)
+def list_demo_businesses(db: Session = Depends(get_db)):
+    try:
+        reviewer = login_as_demo_reviewer(db)
+        statement = (
+            select(Business)
+            .where(Business.owner_id == reviewer.id)
+            .order_by(Business.name.asc())
+        )
+        return db.scalars(statement).all()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve demo businesses",
+        ) from exc
+
+
+@app.get(
+    "/api/posts",
+    response_model=list[PostResponse],
+)
+def list_demo_posts(db: Session = Depends(get_db)):
+    try:
+        reviewer = login_as_demo_reviewer(db)
+        statement = (
+            select(Post)
+            .join(Business, Post.business_id == Business.id)
+            .where(Business.owner_id == reviewer.id)
+            .order_by(Post.updated_at.desc())
+        )
+        return db.scalars(statement).all()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve demo posts",
+        ) from exc
+
+
+@app.get(
+    "/api/posts/{post_id}/versions",
+    response_model=list[PostVersionResponse],
+)
+def list_post_versions(
+    post_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        reviewer = login_as_demo_reviewer(db)
+        post = db.scalar(
+            select(Post)
+            .join(Business, Post.business_id == Business.id)
+            .where(
+                Post.id == post_id,
+                Business.owner_id == reviewer.id,
+            )
+        )
+        if post is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post was not found",
+            )
+
+        statement = (
+            select(PostVersion)
+            .where(PostVersion.post_id == post_id)
+            .order_by(PostVersion.version_number.desc())
+        )
+        return db.scalars(statement).all()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve post versions",
+        ) from exc
+
+
+@app.get(
+    "/api/posts/{post_id}/approvals",
+    response_model=list[ApprovalResponse],
+)
+def list_post_approvals(
+    post_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        reviewer = login_as_demo_reviewer(db)
+        post = db.scalar(
+            select(Post)
+            .join(Business, Post.business_id == Business.id)
+            .where(
+                Post.id == post_id,
+                Business.owner_id == reviewer.id,
+            )
+        )
+        if post is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post was not found",
+            )
+
+        statement = (
+            select(Approval)
+            .join(PostVersion, Approval.post_version_id == PostVersion.id)
+            .where(PostVersion.post_id == post_id)
+            .order_by(Approval.created_at.desc())
+        )
+        return db.scalars(statement).all()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve post approvals",
+        ) from exc
+
+
+@app.get(
+    "/api/posts/{post_id}/publishing-jobs",
+    response_model=list[PublishJobHistoryResponse],
+)
+def list_post_publishing_jobs(
+    post_id: UUID,
+    db: Session = Depends(get_db),
+):
+    try:
+        reviewer = login_as_demo_reviewer(db)
+        post = db.scalar(
+            select(Post)
+            .join(Business, Post.business_id == Business.id)
+            .where(
+                Post.id == post_id,
+                Business.owner_id == reviewer.id,
+            )
+        )
+        if post is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Post was not found",
+            )
+
+        statement = (
+            select(PublishJob)
+            .join(PostVersion, PublishJob.post_version_id == PostVersion.id)
+            .where(PostVersion.post_id == post_id)
+            .order_by(PublishJob.created_at.desc())
+        )
+        jobs = db.scalars(statement).all()
+        return [
+            {
+                "id": job.id,
+                "post_version_id": job.post_version_id,
+                "platform": job.platform,
+                "status": job.status.value if hasattr(job.status, "value") else job.status,
+                "scheduled_at": job.scheduled_at,
+                "next_run_at": job.next_run_at,
+                "attempts": job.attempts,
+                "external_post_id": job.external_post_id,
+                "last_error": job.last_error,
+                "created_at": job.created_at,
+                "attempts_log": [
+                    {
+                        "id": attempt.id,
+                        "attempt_number": attempt.attempt_number,
+                        "status": attempt.status.value if hasattr(attempt.status, "value") else attempt.status,
+                        "started_at": attempt.started_at,
+                        "finished_at": attempt.finished_at,
+                        "error_message": attempt.error_message,
+                    }
+                    for attempt in sorted(
+                        job.attempts_log,
+                        key=lambda item: item.attempt_number,
+                    )
+                ],
+            }
+            for job in jobs
+        ]
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve publishing history",
+        ) from exc
+
+
 @app.post(
     "/api/generate",
     response_model=GenerateResponse,
@@ -94,7 +286,10 @@ def generate_content(
     db: Session = Depends(get_db),
 ):
     try:
-        post, version, content = generate_and_save_draft(db, request)
+        reviewer = login_as_demo_reviewer(db)
+        post, version, content = generate_and_save_draft(
+            db, request, owner_id=reviewer.id
+        )
 
         return GenerateResponse(
             post_id=str(post.id),

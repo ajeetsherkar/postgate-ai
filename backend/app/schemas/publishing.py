@@ -35,3 +35,18 @@ class PublishJobResponse(BaseModel):
     external_post_id: str | None
     last_error: str | None
     created_at: datetime
+
+
+class JobAttemptResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    attempt_number: int
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    error_message: str | None
+
+
+class PublishJobHistoryResponse(PublishJobResponse):
+    attempts_log: list[JobAttemptResponse] = []

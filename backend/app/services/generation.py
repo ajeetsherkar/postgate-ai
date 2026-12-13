@@ -51,9 +51,16 @@ class InvalidGenerationOutputError(GenerationServiceError):
     pass
 
 
-def _get_business_context(db: Session, business_id: UUID) -> tuple[Business, list[str]]:
+def _get_business_context(
+    db: Session,
+    business_id: UUID,
+    owner_id: UUID,
+) -> tuple[Business, list[str]]:
     business = db.scalar(
-        select(Business).where(Business.id == business_id)
+        select(Business).where(
+            Business.id == business_id,
+            Business.owner_id == owner_id,
+        )
     )
 
     if business is None:
@@ -172,10 +179,12 @@ REQUIREMENTS
 def generate_and_save_draft(
     db: Session,
     request: GenerateRequest,
+    owner_id: UUID,
 ) -> tuple[Post, PostVersion, GeneratedContent]:
     business, verified_facts = _get_business_context(
         db,
         request.business_id,
+        owner_id,
     )
 
     draft = _generate_with_gemini(
